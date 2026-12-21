@@ -1,6 +1,7 @@
 import sys
 import zlib
 import os
+import re
 
 from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtGui import (
@@ -11,42 +12,47 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QFormLayout,
     QLabel, QComboBox, QDoubleSpinBox,
     QPushButton, QTableWidget, QTableWidgetItem,
-    QHeaderView, QMessageBox, QGroupBox, QPlainTextEdit
+    QHeaderView, QMessageBox, QGroupBox, QPlainTextEdit, QCheckBox
 )
 
 from database_materiali import DATABASE
 from pannelli_clima import PannelloNeve, PannelloVento
+
+from ntc_combinations import (
+    COMBINAZIONI, GAMMA, PSI_CATEGORIE, PSI_NEVE,
+    VARIABILI, NOMI, AUTO, calcola_coefficienti,
+)
 
 G = 9.81  # m/s²
 
 # azioni climatiche: non sono strati fisici e hanno un risultato in kN/m²
 METODI_CLIMA = ("neve", "vento")
 TIPI_NON_FISICI = ("sovraccarico", "neve", "vento")
-import os
 
 BASE_ICON = os.path.join(os.path.dirname(__file__), "pngs")
 
 ICONA_CATEGORIE = {
-    "Cordoli": "cordoli.png", #
-    "Solai": "solai.png", #
-    "Lamiera": "lamiere.png", #
-    "Impianti": "impianti.png", #
-    "Intonaco": "intonaco.png", #
-    "Tegole": "tegole.png", #
-    "Travi principali legno": "travi.png", #
-    "Travi secondarie legno": "travi.png", #
-    "Laterizi":"laterizi.png", #
-    "Freno vapore": "freno_vapore.png", #
-    "Isolanti": "isolanti.png", #
-    "Finiture": "finiture.png", #
-    "Sovraccarico": "sovraccarichi.png", #
-    "Massetti": "massetto.png", #
-    "Neve": "neve.png", #
-    "Tavelle": "tavelle.png", #
-    "Tavolato": "tavolato.png", #
+    "Cordoli": "cordoli.png",
+    "Solai": "solai.png",
+    "Lamiera": "lamiere.png",
+    "Impianti": "impianti.png",
+    "Intonaco": "intonaco.png",
+    "Tegole": "tegole.png",
+    "Travi principali legno": "travi.png",
+    "Travi secondarie legno": "travi.png",
+    "Laterizi": "laterizi.png",
+    "Freno vapore": "freno_vapore.png",
+    "Isolanti": "isolanti.png",
+    "Finiture": "finiture.png",
+    "Sovraccarico": "sovraccarichi.png",
+    "Massetti": "massetto.png",
+    "Neve": "neve.png",
+    "Tavelle": "tavelle.png",
+    "Tavolato": "tavolato.png",
     "Travi acciaio": "travi_acciaio.png",
-    "Vento": "vento.png"
+    "Vento": "vento.png",
 }
+
 
 class StratigrafiaWidget(QWidget):
     """Disegno schematico (non in scala) della stratigrafia, dall'alto verso il basso."""
@@ -462,43 +468,102 @@ class LoadViewer(QMainWindow):
 
         # ---------- RISULTATI ----------
         gruppo_finale = QGroupBox("Risultati")
-        finale = QFormLayout(gruppo_finale)
-        finale.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
-
-        self.totale_kg = QLabel("0 kg/m²")
-        self.peso_permanenti = QLabel("0 kg/m²")
-        self.totale_kn = QLabel("0 kN/m²")
+        finale = QVBoxLayout(gruppo_finale)
 
         self.larghezza = self._spin(0.01, 100, 2, 1.0, " m")
         self.larghezza.valueChanged.connect(self.aggiorna_totali)
+        riga_larghezza = QFormLayout()
+        riga_larghezza.addRow("Larghezza di influenza:", self.larghezza)
+        finale.addLayout(riga_larghezza)
 
-        self.carico_lineare = QLabel("0 kN/m")
-        self.peso_lineare = QLabel("0 kg/m")
-        self.sovraccarico = QLabel("0 kN/m²")
-        self.carico_permanente = QLabel("0 kN/m")
-        self.neve_label = QLabel("0 kN/m²")
-        self.neve_lineare = QLabel("0 kN/m")
-        # elenco delle pressioni del vento: casella di testo in sola lettura
-        self.vento_label = QPlainTextEdit("-")
-        self.vento_label.setReadOnly(True)
-        self.vento_label.setMinimumHeight(130)
+        self.tab_superficiali = self._crea_tabella_risultati(
+            ["kg/m²", "N/m²", "kN/m²"]
+        )
+        self.tab_lineari = self._crea_tabella_risultati(
+            ["kg/m", "N/m", "kN/m"]
+        )
 
-        finale.addRow("Peso totale (permanenti + sovraccarico):", self.totale_kg)
-        finale.addRow("di cui permanenti (G):", self.peso_permanenti)
-        finale.addRow("Carico superficiale:", self.totale_kn)
-        finale.addRow("Larghezza di influenza:", self.larghezza)
-        finale.addRow("Carico lineare:", self.carico_lineare)
-        finale.addRow("Peso elementi lineari:", self.peso_lineare)
-        finale.addRow("Sovraccarico:", self.sovraccarico)
-        finale.addRow("Carico permanente lineare:", self.carico_permanente)
-        finale.addRow("Neve (qs):", self.neve_label)
-        finale.addRow("Neve lineare (qs · larghezza):", self.neve_lineare)
-        finale.addRow("Vento (pressioni):", self.vento_label)
+        finale.addWidget(QLabel("<b>Carichi superficiali</b>"))
+        finale.addWidget(self.tab_superficiali)
+        finale.addWidget(QLabel("<b>Carichi lineari</b> (× larghezza di influenza)"))
+        finale.addWidget(self.tab_lineari)
+
+        # note: casella di testo in sola lettura (scorre se è lunga)
+                # note: casella di testo in sola lettura (scorre se è lunga)
+        self.nota_risultati = QPlainTextEdit("")
+        self.nota_risultati.setReadOnly(True)
+        self.nota_risultati.setMinimumHeight(90)
+        finale.addWidget(self.nota_risultati)
+
+        # ---------- COMBINAZIONI NTC 2018 ----------
+        gruppo_ntc = QGroupBox("Combinazioni NTC 2018 (§2.5.3)")
+        form_ntc = QFormLayout(gruppo_ntc)
+
+        self.combo_comb = QComboBox()
+        self.combo_comb.addItems(COMBINAZIONI.keys())
+
+        self.combo_dom = QComboBox()
+        self.combo_dom.addItem("Automatica (più gravosa)", AUTO)
+        for k in VARIABILI:
+            self.combo_dom.addItem(f"{k} – {NOMI[k]}", k)
+
+        self.combo_cat = QComboBox()
+        self.combo_cat.addItems(PSI_CATEGORIE.keys())
+        self.combo_neve = QComboBox()
+        self.combo_neve.addItems(PSI_NEVE.keys())
+        self.combo_cat.setEnabled(False)
+        self.combo_neve.setEnabled(False)
+        self.combo_appr = QComboBox()
+        self.combo_appr.addItems(GAMMA.keys())
+        self.combo_appr.setCurrentText("STR")
+
+        self.combo_g = QComboBox()
+        self.combo_g.addItem("G2 – permanenti non strutturali", "G2")
+        self.combo_g.addItem("G1 – permanenti strutturali", "G1")
+
+        self.chk_fav = QCheckBox("Permanenti favorevoli (es. sollevamento)")
+        self.lbl_dom = QLabel("-")
+
+        form_ntc.addRow("Combinazione:", self.combo_comb)
+        form_ntc.addRow("Azione variabile dominante:", self.combo_dom)
+        form_ntc.addRow("Categoria sovraccarico:", self.combo_cat)
+        form_ntc.addRow("Quota neve:", self.combo_neve)
+        form_ntc.addRow("Approccio SLU:", self.combo_appr)
+        form_ntc.addRow("Il carico G è:", self.combo_g)
+        form_ntc.addRow(self.chk_fav)
+        form_ntc.addRow("Dominante usata:", self.lbl_dom)
+
+        self.tab_comb = QTableWidget(5, 5)
+        self.tab_comb.setHorizontalHeaderLabels(
+            ["Azione", "Valore k [kN/m²]", "Coeff.",
+             "Calcolo [kN/m²]", "Calcolo [kN/m]"]
+        )
+        self.tab_comb.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.tab_comb.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.tab_comb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.tab_comb.verticalHeader().setVisible(False)
+        self.tab_comb.verticalHeader().setDefaultSectionSize(26)
+        self.tab_comb.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch)
+        self.tab_comb.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tab_comb.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tab_comb.setFixedHeight(
+            self.tab_comb.horizontalHeader().sizeHint().height() + 26 * 5 + 4)
+        form_ntc.addRow(self.tab_comb)
+
+        for w in (self.combo_comb, self.combo_dom, self.combo_cat,
+                  self.combo_neve, self.combo_appr, self.combo_g):
+            w.currentIndexChanged.connect(self.aggiorna_combinazione)
+        self.chk_fav.toggled.connect(self.aggiorna_combinazione)
+
+        finale.addWidget(gruppo_ntc)
+        finale.addStretch(1)
 
         # destra: risultati (sempre visibili, con scroll se serve)
         scroll_risultati = QScrollArea()
         scroll_risultati.setWidgetResizable(True)
         scroll_risultati.setWidget(gruppo_finale)
+        scroll_risultati.setMinimumWidth(450)    # le tabelle hanno bisogno di spazio
         divisione.addWidget(scroll_risultati, 1)
 
         self.aggiorna_abilitazioni(None)
@@ -725,6 +790,7 @@ class LoadViewer(QMainWindow):
             valore = risultato["valore"]
             unita = "kN/m²"
             self._dim_clima = risultato["dimensioni"]
+            self._risultato_clima = risultato
 
         elif metodo == "fisso":
             valore = self.peso_fisso.value()
@@ -932,6 +998,8 @@ class LoadViewer(QMainWindow):
                 self.interasse_m() * 100
                 if (metodo in ("travi", "muri") or distribuito) else 0
             ),
+            "clima": dict(getattr(self, "_risultato_clima", {}))
+                     if metodo in METODI_CLIMA else {},
         })
 
         self.canvas.set_strati(self.strati)
@@ -955,13 +1023,58 @@ class LoadViewer(QMainWindow):
     # SOMMA DEI CARICHI
     # -------------------------------------------------
 
+    RIGHE_RISULTATI = [
+        "Materiali (G)",
+        "Neve",
+        "Vento",
+        "Sovraccarico (Q)",
+        "G + neve",
+        "G + neve + vento",
+        "G + neve + vento + Q",
+    ]
+
+    def _crea_tabella_risultati(self, colonne):
+        t = QTableWidget(len(self.RIGHE_RISULTATI), 3)
+        t.setHorizontalHeaderLabels(colonne)
+        t.setVerticalHeaderLabels(self.RIGHE_RISULTATI)
+        t.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        t.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        t.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        t.verticalHeader().setDefaultSectionSize(26)
+        t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        t.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        t.verticalHeader().setSizeAdjustPolicy(
+            QTableWidget.SizeAdjustPolicy.AdjustToContents
+        )
+        t.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        t.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        t.setFixedHeight(
+            t.horizontalHeader().sizeHint().height()
+            + 26 * len(self.RIGHE_RISULTATI) + 4
+        )
+        for r in range(len(self.RIGHE_RISULTATI)):
+            for c in range(3):
+                voce = QTableWidgetItem("-")
+                voce.setTextAlignment(
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                )
+                t.setItem(r, c, voce)
+        return t
+
+    @staticmethod
+    def _scrivi_riga(tabella, riga, kn):
+        """Scrive un carico dato in kN (per m² o per m) come kg, N e kN."""
+        tabella.item(riga, 0).setText(f"{kn * 1000 / G:.2f}")
+        tabella.item(riga, 1).setText(f"{kn * 1000:.1f}")
+        tabella.item(riga, 2).setText(f"{kn:.3f}")
+
     def aggiorna_totali(self):
 
         totale_kg_m2 = 0.0
         totale_kg_m = 0.0
         totale_q_kn_m2 = 0.0
         neve_max = 0.0              # le voci neve sono alternative: si prende la maggiore
-        righe_vento = []
+        vento = None                # voci vento alternative: quella con |p| maggiore
 
         for elemento in self.strati:
             valore = elemento["valore"]
@@ -971,7 +1084,8 @@ class LoadViewer(QMainWindow):
             if azione == "neve":
                 neve_max = max(neve_max, valore)
             elif azione == "vento":
-                righe_vento.append(f'{elemento["prodotto"]}: {valore:+.3f} kN/m²')
+                if vento is None or abs(valore) > abs(vento[0]):
+                    vento = (valore, elemento["prodotto"])
             elif unita == "kg/m²":
                 totale_kg_m2 += valore
             elif unita == "kg/m":
@@ -980,29 +1094,191 @@ class LoadViewer(QMainWindow):
                 totale_q_kn_m2 += valore
 
         larghezza = self.larghezza.value()
+        vento_kn = vento[0] if vento else 0.0
 
-        g_superficiale = totale_kg_m2 * G / 1000          # kN/m²
-        g_lineare = totale_kg_m * G / 1000                # kN/m
+        # ---- carichi superficiali [kN/m²] ----
+        g = totale_kg_m2 * G / 1000
+        superficiali = [
+            g,
+            neve_max,
+            vento_kn,
+            totale_q_kn_m2,
+            g + neve_max,
+            g + neve_max + vento_kn,
+            g + neve_max + vento_kn + totale_q_kn_m2,
+        ]
 
-        carico_superficiale_lineare = g_superficiale * larghezza
-        q_lineare = totale_q_kn_m2 * larghezza
+        # ---- carichi lineari [kN/m] ----
+        # i carichi superficiali si moltiplicano per la larghezza di influenza;
+        # gli elementi lineari (kg/m) si sommano al solo carico permanente
+        g_lineare_elementi = totale_kg_m * G / 1000
+        lineari = [s * larghezza for s in superficiali]
+        for i in (0, 4, 5, 6):
+            lineari[i] += g_lineare_elementi
 
-        g_totale_lineare = carico_superficiale_lineare + g_lineare
-        totale_lineare = g_totale_lineare + q_lineare
+        for riga, (sup, lin) in enumerate(zip(superficiali, lineari)):
+            self._scrivi_riga(self.tab_superficiali, riga, sup)
+            self._scrivi_riga(self.tab_lineari, riga, lin)
 
-        # il sovraccarico (kN/m²) viene riportato in kg/m² equivalenti
-        sovraccarico_kg_m2 = totale_q_kn_m2 * 1000 / G
-        self.totale_kg.setText(f"{totale_kg_m2 + sovraccarico_kg_m2:.2f} kg/m²")
-        self.peso_permanenti.setText(f"{totale_kg_m2:.2f} kg/m²")
-        self.totale_kn.setText(f"{g_superficiale:.3f} kN/m²")
-        self.carico_lineare.setText(f"{totale_lineare:.3f} kN/m")
-        self.peso_lineare.setText(f"{totale_kg_m:.2f} kg/m")
-        self.sovraccarico.setText(f"{totale_q_kn_m2:.2f} kN/m²")
-        self.carico_permanente.setText(f"{g_totale_lineare:.3f} kN/m")
-        self.neve_label.setText(f"{neve_max:.3f} kN/m²")
-        self.neve_lineare.setText(f"{neve_max * larghezza:.3f} kN/m")
-        self.vento_label.setPlainText("\n".join(righe_vento) if righe_vento else "-")
+        note = []
+        if totale_kg_m > 0:
+            note.append(
+                f"Gli elementi lineari ({totale_kg_m:.2f} kg/m) sono compresi "
+                "nel solo carico lineare permanente."
+            )
+        if vento:
+            note.append(f"Vento considerato: {vento[1]} ({vento[0]:+.3f} kN/m², "
+                        "positivo = pressione).")
+        
+        note.append("Le tabelle riportano i valori caratteristici. Neve e vento: "
+                    "tra più voci inserite vale quella maggiore. I coefficienti γ e ψ "
+                    "sono applicati nel riquadro «Combinazioni NTC 2018».")
+        self.nota_risultati.setPlainText("\n".join(note))
 
+        # valori k per le combinazioni (indici di `lineari`: 0=G, 1=neve, 2=vento, 3=Q)
+        self._k_sup = {"G": g, "Q": totale_q_kn_m2, "Qv": vento_kn, "Qn": neve_max}
+        self._k_lin = {"G": lineari[0], "Q": lineari[3],
+                       "Qv": lineari[2], "Qn": lineari[1]}
+        self._sync_ntc_da_strati()
+        self.aggiorna_combinazione()
+
+    # -------------------------------------------------
+    # CATEGORIA SOVRACCARICO E QUOTA NEVE DAGLI STRATI
+    # -------------------------------------------------
+
+    # parole chiave usate se nel nome non compare "Cat. X"
+    _KEYWORD_CAT = (
+        ("residenz", "A"), ("abitaz", "A"), ("uffic", "B"),
+        ("affollament", "C"), ("commerc", "D"), ("bibliotec", "E"),
+        ("archiv", "E"), ("magazz", "E"), ("copertur", "H"),
+        ("manutenz", "H"),
+    )
+    # chiavi del risultato del pannello neve in cui può esserci la quota
+    _CHIAVI_QUOTA = ("quota", "as", "a_s", "altitudine")
+
+    @classmethod
+    def _lettera_categoria(cls, strato):
+        testo = f'{strato.get("nome", "")} {strato.get("prodotto", "")}'
+        m = re.search(r"\bcat(?:egoria|\.)?\s*([A-H])(?![A-Za-z])", testo, re.I)
+        if m:
+            return m.group(1).upper()
+        basso = testo.lower()
+        for chiave, lettera in cls._KEYWORD_CAT:
+            if chiave in basso:
+                return lettera
+        return None
+
+    @classmethod
+    def _quota_neve(cls, strato):
+        clima = strato.get("clima") or {}
+        for k in cls._CHIAVI_QUOTA:
+            if isinstance(clima.get(k), (int, float)):
+                return float(clima[k])
+        m = re.search(r"(?:quota|a_?s|altitudine)\D{0,10}(\d+(?:[.,]\d+)?)",
+                      strato.get("dimensioni", ""), re.I)
+        return float(m.group(1).replace(",", ".")) if m else None
+
+    def _sync_ntc_da_strati(self):
+        """Compila categoria e quota dagli strati; senza dati i selettori restano spenti."""
+        # --- categoria del sovraccarico ---
+        sovr = [s for s in self.strati if s.get("azione") == "sovraccarico"]
+        if not sovr:
+            self.combo_cat.setEnabled(False)
+            self.combo_cat.setToolTip("Nessun sovraccarico inserito.")
+        else:
+            lettere = {self._lettera_categoria(s) for s in sovr} - {None}
+            indici = [self.combo_cat.findText(l, Qt.MatchFlag.MatchStartsWith)
+                      for l in lettere]
+            indici = [i for i in indici if i >= 0]
+            if indici:
+                # più categorie: prevale la più gravosa (ψ0, poi ψ2 maggiori)
+                def peso(i):
+                    psi = PSI_CATEGORIE[self.combo_cat.itemText(i)]
+                    return (psi[0], psi[2])
+                migliore = max(indici, key=peso)
+                self.combo_cat.blockSignals(True)
+                self.combo_cat.setCurrentIndex(migliore)
+                self.combo_cat.blockSignals(False)
+                self.combo_cat.setEnabled(False)
+                self.combo_cat.setToolTip("Ricavata dal sovraccarico inserito.")
+            else:
+                self.combo_cat.setEnabled(True)
+                self.combo_cat.setToolTip(
+                    "Categoria non riconosciuta dal nome: sceglila a mano.")
+
+        # --- quota della neve ---
+        neve = [s for s in self.strati if s.get("azione") == "neve"]
+        if not neve:
+            self.combo_neve.setEnabled(False)
+            self.combo_neve.setToolTip("Nessun carico neve inserito.")
+        else:
+            principale = max(neve, key=lambda s: s["valore"])   # quella che vale
+            quota = self._quota_neve(principale)
+            if quota is None:
+                self.combo_neve.setEnabled(True)
+                self.combo_neve.setToolTip(
+                    "Quota non trovata nel calcolo della neve: scegli a mano.")
+            else:
+                self.combo_neve.blockSignals(True)
+                self.combo_neve.setCurrentIndex(1 if quota > 1000 else 0)
+                self.combo_neve.blockSignals(False)
+                self.combo_neve.setEnabled(False)
+                self.combo_neve.setToolTip(f"Quota {quota:.0f} m s.l.m. dal calcolo della neve.")
+
+
+    
+    # -------------------------------------------------
+    # COMBINAZIONI NTC
+    # -------------------------------------------------
+
+    def aggiorna_combinazione(self):
+        if not hasattr(self, "_k_sup"):
+            return
+
+        comb = self.combo_comb.currentText()
+        sigla = COMBINAZIONI[comb]
+        slu = sigla == "SLU"
+
+        self.combo_dom.setEnabled(sigla not in ("QP", "SISM"))
+        self.combo_appr.setEnabled(slu)
+        self.chk_fav.setEnabled(slu)
+
+        g_come = self.combo_g.currentData()
+        coeff, dom = calcola_coefficienti(
+            self._k_sup,
+            combinazione=comb,
+            dominante=self.combo_dom.currentData(),
+            categoria=self.combo_cat.currentText(),
+            quota_neve=self.combo_neve.currentText(),
+            approccio=self.combo_appr.currentText(),
+            favorevole=self.chk_fav.isChecked() and slu,
+            g_come=g_come,
+        )
+        self.lbl_dom.setText(f"{dom} – {NOMI[dom]}" if dom else "nessuna")
+
+        righe = [(g_come, "G"), ("Q", "Q"), ("Qv", "Qv"), ("Qn", "Qn")]
+        tot_sup = tot_lin = 0.0
+        for i, (nome, chiave) in enumerate(righe):
+            c = coeff[g_come] if chiave == "G" else coeff[chiave]
+            ksup = self._k_sup[chiave]
+            klin = self._k_lin[chiave]
+            tot_sup += c * ksup
+            tot_lin += c * klin
+            for j, t in enumerate((nome, f"{ksup:.3f}", f"{c:.3f}",
+                                   f"{c * ksup:.3f}", f"{c * klin:.3f}")):
+                voce = QTableWidgetItem(t)
+                if j:
+                    voce.setTextAlignment(
+                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self.tab_comb.setItem(i, j, voce)
+
+        for j, t in enumerate(("Totale", "", "", f"{tot_sup:.3f}", f"{tot_lin:.3f}")):
+            voce = QTableWidgetItem(t)
+            f = voce.font(); f.setBold(True); voce.setFont(f)
+            if j:
+                voce.setTextAlignment(
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.tab_comb.setItem(4, j, voce)
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)

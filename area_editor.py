@@ -6,7 +6,7 @@ import pandas as pd
 from shapely.geometry import Polygon, MultiPolygon
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QBrush, QColor, QPainterPath, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QPainterPath, QPolygonF, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -89,6 +89,19 @@ def build_struct_colors(struct_ids):
         colors[struct_id] = QColor(int(r * 255), int(g * 255), int(b * 255))
     return colors
 
+class PanZoomView(QGraphicsView):
+    """Pan con trascinamento (tasto sinistro) e zoom con la rotellina sotto il cursore."""
+
+    def __init__(self, scene):
+        super().__init__(scene)
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+
+    def wheelEvent(self, event):
+        fattore = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
+        self.scale(fattore, fattore)
 
 class AreaViewer(QMainWindow):
     def __init__(self):
@@ -100,7 +113,7 @@ class AreaViewer(QMainWindow):
         self.dxf_path = None
         self.fill_alpha = 120
         self.struct_colors = {}
-
+        self._fit_pending = False
         self._build_ui()
         self._update_controls_state()
 
@@ -148,6 +161,9 @@ class AreaViewer(QMainWindow):
 
         top_bar.addWidget(self.open_button)
         top_bar.addWidget(self.file_label, stretch=1)
+        self.fit_button = QPushButton("Adatta vista")
+        self.fit_button.clicked.connect(self.fit_view)
+        top_bar.addWidget(self.fit_button)
         root_layout.addLayout(top_bar)
 
         # ---------- Splitter principale ----------
@@ -155,9 +171,7 @@ class AreaViewer(QMainWindow):
 
         # 1) Plot
         self.scene = QGraphicsScene(self)
-        self.view = QGraphicsView(self.scene)
-        self.view.setRenderHint(self.view.renderHints().__class__.Antialiasing)
-        self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.view = PanZoomView(self.scene)
         self.splitter.addWidget(self.view)
 
         # 2) Tabella
@@ -344,6 +358,7 @@ class AreaViewer(QMainWindow):
         self._update_controls_state()
         self.update_table()
         self.check_regions()
+        self._fit_pending = True
         self.refresh_plot()
 
     def _update_controls_state(self):
@@ -559,16 +574,33 @@ class AreaViewer(QMainWindow):
                 label.setBrush(QBrush(QColor(0, 0, 0)))
                 label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)  # dimensione costante con lo zoom
                 label.setPos(c.x, -c.y)
+                label.setZValue(10)
 
 
-        self.view.fitInView(
-            self.scene.itemsBoundingRect(),
-            Qt.AspectRatioMode.KeepAspectRatio,
-        )
+        rect = self.scene.itemsBoundingRect()
+        if rect.isNull():
+            return
+        # area scorrevole molto più grande del disegno: pan libero in ogni direzione
+        m = max(rect.width(), rect.height())
+        self.scene.setSceneRect(rect.adjusted(-m, -m, m, m))
+
+        if self._fit_pending:
+            self._fit_pending = False
+            self.fit_view()
 
     def change_alpha(self, value):
         self.fill_alpha = int(value)
         self.refresh_plot()
+
+    def fit_view(self):
+        rect = self.scene.itemsBoundingRect()
+        if rect.isNull():
+            return
+        pad = 0.05 * max(rect.width(), rect.height())
+        self.view.fitInView(
+            rect.adjusted(-pad, -pad, pad, pad),
+            Qt.AspectRatioMode.KeepAspectRatio,
+        )
 
 
 def this_main():

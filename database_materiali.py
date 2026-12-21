@@ -980,7 +980,39 @@ DATABASE = {
 
 }
 
-import math   # <-- in cima al file
+# =====================================================
+# PANNELLI SANDWICH COIBENTATI - Cosma Impianti
+# =====================================================
+# Scheda tecnica ST_IT_Pannello_MFG 2604rev3
+# peso in kg/m², spessore del pannello in cm (serve per lo schema)
+
+_FONTE_MFG = "Cosma Impianti - Scheda tecnica pannelli MFG (ST_IT_Pannello_MFG 2604rev3), tabella dati tecnici"
+_FONTE_ERR = "Cosma Impianti - Scheda tecnica pannelli in vetroresina Errezero / Errezero G (ST_IT_Pannello_MFG 2604rev3)"
+
+# spessore mm: peso kg/m²
+_MFG = {60: 11.82, 80: 12.62, 100: 13.42, 120: 14.22, 150: 15.42, 200: 17.42, 240: 18.16}
+_ERREZERO = {60: 7.40, 80: 8.20, 100: 9.00, 120: 9.80, 150: 11.00}
+
+DATABASE["Pannelli sandwich"] = {
+    "Paramenti in acciaio": {
+        "Cosma Impianti": {
+            f"MFG {s} mm": {
+                "metodo": "fisso", "peso": p, "spessore": s / 10, "fonte": _FONTE_MFG
+            }
+            for s, p in _MFG.items()
+        }
+    },
+    "Paramenti in vetroresina": {
+        "Cosma Impianti": {
+            f"Errezero / Errezero G {s} mm": {
+                "metodo": "fisso", "peso": p, "spessore": s / 10, "fonte": _FONTE_ERR
+            }
+            for s, p in _ERREZERO.items()
+        }
+    },
+}
+
+   # <-- in cima al file
 
 # =====================================================
 # TRAVI IN ACCIAIO (IPE, HEA, omega, tubolari)
@@ -1046,7 +1078,7 @@ _QUADRI = [
 # (altezza mm, base mm, spessore mm)
 _RETTANGOLARI = [
     (60, 40, 3), (80, 40, 3), (100, 50, 3), (100, 50, 4), (120, 60, 4),
-    (120, 80, 5), (150, 100, 5), (160, 80, 5), (200, 100, 6), (200, 120, 8),
+    (120, 80, 5), (150, 100, 5), (160, 80, 5), (180, 80, 4), (200, 100, 6), (200, 120, 8),
 ]
 # (diametro esterno mm, spessore mm)
 _CIRCOLARI = [
